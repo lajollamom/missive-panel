@@ -14,9 +14,14 @@
   .sec{margin-top:10px;font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:#666}
   .tag{display:inline-block;font-size:11px;background:#f0f4f8;border-radius:4px;padding:0 5px;margin-left:4px;color:#556}
   .warn{color:#a15c00}
+  #pvframe{display:block;width:100%;border:0;margin:0 0 8px}
+  .pvload{color:#888;font-size:12px;margin:0 0 6px}
+  #earlier{display:none;margin:4px 0 2px}
 </style>
 </head>
 <body>
+<div id="pv"></div>
+<div id="earlier" class="sec">Earlier panel</div>
 <div id="p">Select a conversation…</div>
 <div id="dbg">loading bridge…</div>
 <script>
@@ -120,8 +125,74 @@ function renderBrain(d){
   h.push('<div class="mut" style="margin-top:8px">⚡ ' + esc(d.generated || '') + (EXEC ? ' · loading full view…' : '') + '</div>');
   return h.join('');
 }
+// THE STAY VIEW (M1, the panel half, Dec 10, 2026): the brain's /panel-view, drawn ABOVE today's panel, with the same brain URL and
+// panel key this page already carries. Nothing of today's panel is replaced or changed: it draws into #p exactly as before. 200 shows
+// the view first and puts today's panel under one heading, "Earlier panel"; 204, 401, any error or a timeout leaves today's panel alone.
+// The view is a whole page with its own styles, so it sits in a sandboxed iframe (no allow-scripts: nothing in it runs, and it carries
+// no script): its styles cannot reach today's panel, and missive.js stays in this page, the one Missive talks to. A link in it opens
+// through this page, the way today's links do. Its own counter, so today's panel's logic is untouched.
+var pvSeq = 0, PV_WAIT_MS = 8000, PV_QUIET_MS = 300;
+function pvReset(){
+  pvSeq++;
+  document.getElementById('pv').innerHTML = '';
+  document.getElementById('earlier').style.display = 'none';
+}
+function pvFit(f){
+  try {
+    var d = f.contentDocument;
+    f.style.height = Math.ceil(d.body.getBoundingClientRect().height) + 'px';
+    if (window.ResizeObserver && !f._ro){ f._ro = new ResizeObserver(function(){ pvFit(f); }); f._ro.observe(d.body); }
+  } catch (e) { f.style.height = '600px'; }
+}
+function pvOpen(href){
+  var a = document.createElement('a');
+  a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function pvLinks(f){
+  try {
+    f.contentDocument.addEventListener('click', function(ev){
+      var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+      if (!a) return;
+      ev.preventDefault();
+      var href = a.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href)) pvOpen(href);
+    });
+  } catch (e) {}
+}
+function pvShow(html){
+  var f = document.createElement('iframe');
+  f.id = 'pvframe'; f.title = 'Stay view';
+  f.setAttribute('sandbox', 'allow-same-origin');
+  f.style.height = '120px';
+  f.onload = function(){ pvFit(f); pvLinks(f); };
+  f.srcdoc = html;
+  var pv = document.getElementById('pv');
+  pv.innerHTML = ''; pv.appendChild(f);
+  document.getElementById('earlier').style.display = 'block';
+}
+function pvLoad(conv){
+  pvReset();
+  if (!BRAIN || !BRAINTOKEN || !conv) return;
+  var my = pvSeq, done = false;
+  var ctl = window.AbortController ? new AbortController() : null;
+  var quiet = setTimeout(function(){ if (!done && my === pvSeq) document.getElementById('pv').innerHTML = '<div class="pvload">Checking for the stay view…</div>'; }, PV_QUIET_MS);
+  var give = setTimeout(function(){ if (done) return; done = true; if (ctl) ctl.abort(); if (my === pvSeq) pvReset(); }, PV_WAIT_MS);
+  var u = BRAIN.replace(/\/$/, '') + '/panel-view?token=' + encodeURIComponent(BRAINTOKEN) + '&conversation=' + encodeURIComponent(conv);
+  fetch(u, ctl ? { cache: 'no-store', signal: ctl.signal } : { cache: 'no-store' }).then(function(r){
+    return r.status === 200 ? r.text() : null;
+  }).then(function(h){
+    if (done) return; done = true; clearTimeout(quiet); clearTimeout(give);
+    if (my !== pvSeq) return;
+    if (h && h.indexOf('<main>') >= 0) pvShow(h); else pvReset();
+  }).catch(function(){
+    if (done) return; done = true; clearTimeout(quiet); clearTimeout(give);
+    if (my === pvSeq) pvReset();
+  });
+}
 function load(email, conv){
   var my = ++seq;
+  pvLoad(conv);
   var p = document.getElementById('p');
   var brainDrawn = false, gasDrawn = false;
   if (!BRAIN || !BRAINTOKEN) p.innerHTML = 'Loading…';
@@ -153,7 +224,7 @@ else {
   dbg('Missive object present · waiting for event…', true);
   Missive.on('change:conversations', function(ids){
     evts++;
-    if (!ids || !ids.length){ document.getElementById('p').textContent = 'Select a conversation…'; dbg('empty selection', true); return; }
+    if (!ids || !ids.length){ pvReset(); document.getElementById('p').textContent = 'Select a conversation…'; dbg('empty selection', true); return; }
     dbg('event received · fetching conversation…', true);
     Missive.fetchConversations([ids[ids.length - 1]]).then(function(cs){
       var c = cs && cs[0];
